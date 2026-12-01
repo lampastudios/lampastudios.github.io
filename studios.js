@@ -11,6 +11,9 @@
   window.voice_studios_ready = true;
 
   var last = null;
+  // Lumio asks several sources at once: keep the recent lists, pick the one holding the played studio.
+  var lists = [];
+  var MAX_LISTS = 12;
   var MAX_AGE = 10 * 60 * 1000;
   // The same film page (Lumio keeps the studio list without asking the server again): the list stays valid longer.
   var MAX_AGE_SAME_CARD = 6 * 60 * 60 * 1000;
@@ -106,10 +109,12 @@
     try {
       if (typeof text !== 'string' || text.indexOf('videos__item') < 0) return;
       var sig = text.length + ':' + text.substring(0, 200);
-      if (last && last.sig === sig) { last.at = Date.now(); return; }
+      for (var li = 0; li < lists.length; li++) if (lists[li].sig === sig) { lists[li].at = Date.now(); last = lists[li]; return; }
       var items = parseItems(text);
       if (items.length) {
         last = { items: items, at: Date.now(), sig: sig, card: activeCard() };
+        lists.push(last);
+        if (lists.length > MAX_LISTS) lists.shift();
         var films = items.filter(function (it) { return !hasSE(it); }).length;
         note('знайдено ' + items.length + ' (фільм: ' + films + ', серії: ' + (items.length - films) + ')', {
           methods: items.map(function (it) { return it.method + (it.quality ? '/q' + Object.keys(it.quality).length : '') + (it.stream ? '/s' : '') + (it.url ? '/u' : ''); }).join(' '),
@@ -157,7 +162,7 @@
       var list = qualityEntries(item);
       for (var i = 0; i < list.length; i++) if (list[i].url === url) return true;
     }
-    return !!(title && item.text && item.text === title);
+    return !!(title && ((item.text && item.text === title) || (item.title && item.title === title)));
   }
 
   function hasSE(it) {
@@ -217,18 +222,33 @@
         if (!element || typeof element !== 'object') why = 'немає елемента';
         else if (player === 'inner') why = 'вбудований плеєр Lumio (потрібен зовнішній)';
         else if (element.season || element.episode || (element.playlist && element.playlist.length > 1)) why = 'серіал — не змінюю';
-        else if (!last) why = 'список студій не перехоплено';
-        else if (Date.now() - last.at >= (last.card && last.card === activeCard() ? MAX_AGE_SAME_CARD : MAX_AGE)) why = 'список студій застарів' + (last.card ? ' (інший фільм)' : ' (фільм невідомий)');
-        else if (last.items.filter(function (it) { return !hasSE(it); }).length < 2) why = 'у списку менше 2 студій';
+        var chosen = null, how = '';
+        if (!why) {
+          var now = Date.now(), card = activeCard(), fresh = [];
+          for (var ci = lists.length - 1; ci >= 0; ci--) {
+            var L = lists[ci];
+            var limit = L.card && L.card === card ? MAX_AGE_SAME_CARD : MAX_AGE;
+            if (now - L.at < limit && L.items.filter(function (it) { return !hasSE(it); }).length >= 2) fresh.push(L);
+          }
+          for (var fi = 0; fi < fresh.length && !chosen; fi++) {
+            var its = fresh[fi].items;
+            for (var ii = 0; ii < its.length; ii++) {
+              if (!hasSE(its[ii]) && matches(its[ii], element.url, element.title, element.voice_name)) { chosen = fresh[fi]; how = 'збіг'; break; }
+            }
+          }
+          if (!chosen && fresh.length) { chosen = fresh[0]; how = 'останній'; }
+          if (!lists.length) why = 'список студій не перехоплено';
+          else if (!chosen) why = 'немає свіжого списку з 2+ студіями (списків: ' + lists.length + ')';
+        }
         var ex = { element: shape(element), quality: element && element.quality ? Object.keys(element.quality).length : -1 };
         if (why) note('не змінено: ' + why + ' [плеєр: ' + player + ']', ex);
         else {
-          var q = buildQuality(element, last);
+          var q = buildQuality(element, chosen);
           if (q) {
             element.quality = q;
             var cnt = 0;
             for (var k in q) if (Object.prototype.hasOwnProperty.call(q, k)) cnt++;
-            note('передано студій: ' + cnt + ' [плеєр: ' + player + ']', ex);
+            note('передано студій: ' + cnt + ' (' + how + ') [плеєр: ' + player + ']', ex);
           } else note('не змінено: немає придатних адрес', ex);
         }
       } catch (e) { note('помилка: ' + (e && e.message ? String(e.message).slice(0, 60) : '?')); }

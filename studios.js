@@ -266,7 +266,37 @@
   }
 
   // Серіал: element.playlist -> "§ назва": адреса (лінкові клітинки без http-адреси пропускаємо).
+  var seriesSkipped = 0, seriesCalls = 0;
+
+  // Lumio prepares a series for an outside player after us and puts the episode's qualities back into «quality»:
+  // the list we built is kept (a later assignment is ignored, a copy of the element reads our list).
+  function pinQuality(element, q) {
+    try {
+      Object.defineProperty(element, 'quality', {
+        configurable: true, enumerable: true,
+        get: function () { return q; },
+        set: function () { pinQuality.overwrites++; }
+      });
+      return true;
+    } catch (e) { element.quality = q; return false; }
+  }
+  pinQuality.overwrites = 0;
+
+  function marked(q) {
+    var n = 0;
+    try { for (var k in q) if (Object.prototype.hasOwnProperty.call(q, k) && k.charAt(0) === '§') n++; } catch (e) {}
+    return n;
+  }
+
+  // Per cell: method/has-http-url (no addresses).
+  function pl_methods(pl) {
+    var out = [];
+    try { for (var i = 0; i < pl.length && i < 30; i++) { var c = pl[i] || {}; out.push((c.method || '-') + '/' + (isHttp(c.url) ? 'h' : typeof c.url)); } } catch (e) {}
+    return out.join(' ');
+  }
+
   function buildSeries(element) {
+    seriesSkipped = 0; seriesCalls = 0;
     var pl = element && element.playlist;
     if (!pl || !pl.length || pl.length < 2 || !isHttp(element.url)) return null;
     var cells = [], curAt = -1, i;
@@ -275,11 +305,14 @@
       if (!c || typeof c !== 'object') continue;
       var isCur = curAt < 0 && (c === element || c.url === element.url ||
         (c.season && c.episode && c.season == element.season && c.episode == element.episode));
-      if (!isCur && !isHttp(c.url)) continue;
+      if (!isCur && !isHttp(c.url)) { seriesSkipped++; continue; }
       if (isCur) curAt = cells.length;
       var label = c.title ? String(c.title).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '') : '';
       if (!label) label = 'S' + (c.season || '?') + 'E' + (c.episode || '?');
-      cells.push({ label: label, value: isCur ? element.url : c.url });
+      // «call» = the cell's address is a Lampac JSON endpoint (the stream is in its answer): Voice fetches it when chosen.
+      var call = !isCur && c.method === 'call';
+      if (call) seriesCalls++;
+      cells.push({ label: label, value: isCur ? element.url : c.url, call: call });
     }
     if (curAt < 0) {
       cells.unshift({ label: String(element.title || 'Поточна'), value: element.url });
@@ -289,7 +322,7 @@
     if (cells.length > MAX_QUALITY_ENTRIES) start = Math.max(0, Math.min(curAt, cells.length - MAX_QUALITY_ENTRIES));
     var result = {};
     for (i = start; i < cells.length && i < start + MAX_QUALITY_ENTRIES; i++) {
-      result[uniqueKey(result, '§ ' + cells[i].label)] = cells[i].value;
+      result[uniqueKey(result, (cells[i].call ? '§c ' : '§ ') + cells[i].label)] = cells[i].value;
     }
     return countKeys(result) >= 2 ? result : null;
   }
@@ -381,10 +414,15 @@
           done = true;
           var sq = buildSeries(element);
           var sx = { element: shape(element) };
+          sx.cells = pl_methods(element.playlist);
           if (sq) {
-            element.quality = sq;
-            note('серіал: ' + countKeys(sq) + ' [плеєр: ' + player + ']', sx);
-          } else note('не змінено: серіал без придатних адрес', sx);
+            pinQuality.overwrites = 0;
+            var pinned = pinQuality(element, sq);
+            note('серіал: ' + countKeys(sq) + ' (call: ' + seriesCalls + ', пропущено: ' + seriesSkipped + ', закріплено: ' + pinned + ') [плеєр: ' + player + ']', sx);
+            setTimeout(function () {
+              note('серіал через 3 с: позначених ' + marked(element.quality) + ' з ' + countKeys(element.quality || {}) + ', спроб перезапису: ' + pinQuality.overwrites);
+            }, 3000);
+          } else note('не змінено: серіал без придатних адрес (пропущено: ' + seriesSkipped + ')', sx);
         } else if (!why && (element.season || element.episode)) why = 'серіал — не змінюю';
         var sisiFound = null;
         if (!why && !done) {

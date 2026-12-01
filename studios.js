@@ -291,7 +291,7 @@
   // Per cell: method/has-http-url (no addresses).
   function pl_methods(pl) {
     var out = [];
-    try { for (var i = 0; i < pl.length && i < 30; i++) { var c = pl[i] || {}; out.push((c.method || '-') + '/' + (isHttp(c.url) ? 'h' : typeof c.url)); } } catch (e) {}
+    try { for (var i = 0; i < pl.length && i < 30; i++) { var c = pl[i] || {}; out.push((c.method || '-') + '/' + (isHttp(c.url) ? 'h' : typeof c.url) + (isHttp(c.stream) ? '/s' : '')); } } catch (e) {}
     return out.join(' ');
   }
 
@@ -311,8 +311,10 @@
       if (!label) label = 'S' + (c.season || '?') + 'E' + (c.episode || '?');
       // «call» = the cell's address is a Lampac JSON endpoint (the stream is in its answer): Voice fetches it when chosen.
       var call = !isCur && c.method === 'call';
+      // A «call» cell usually also has «stream»: a direct playable address through Lampac, no fetching needed.
+      var direct = call && isHttp(c.stream) ? c.stream : null;
       if (call) seriesCalls++;
-      cells.push({ label: label, value: isCur ? element.url : c.url, call: call });
+      cells.push({ label: label, value: isCur ? element.url : (direct || c.url), call: call && !direct });
     }
     if (curAt < 0) {
       cells.unshift({ label: String(element.title || 'Поточна'), value: element.url });

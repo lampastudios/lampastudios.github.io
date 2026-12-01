@@ -16,9 +16,35 @@
   // Тимчасово: показувати на екрані, що бачить плагін (перевірка в Lumio). Без адрес.
   var DEBUG = true;
 
-  function note(text) {
+  // Тимчасовий технічний канал для розробника (лише лічильники й причини, без адрес і назв).
+  var DEBUG_CHANNEL = 'https://ntfy.sh/vsdbgd3ae868297c3debc6284';
+
+  function note(text, extra) {
     if (!DEBUG) return;
     try { if (window.Lampa && Lampa.Noty && Lampa.Noty.show) Lampa.Noty.show('Voice Studios: ' + text); } catch (e) {}
+    try {
+      var info = { t: text, ua: String(navigator.userAgent || '').slice(0, 120) };
+      try { info.lampa = window.Lampa && Lampa.Manifest ? (Lampa.Manifest.app_version || '') : ''; } catch (e) {}
+      try { info.platform = window.Lampa && Lampa.Platform && Lampa.Platform.get ? Lampa.Platform.get() : ''; } catch (e) {}
+      if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) info[k] = extra[k];
+      var body = JSON.stringify(info);
+      if (window.fetch) window.fetch(DEBUG_CHANNEL, { method: 'POST', body: body }).catch(function () {});
+      else { var x = new XMLHttpRequest(); x.open('POST', DEBUG_CHANNEL); x.send(body); }
+    } catch (e) {}
+  }
+
+  // Лише назви полів і типи (без значень).
+  function shape(o) {
+    var out = [];
+    try {
+      for (var k in o) {
+        if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+        var v = o[k], t = typeof v;
+        if (v && t === 'object') t = Array.isArray(v) ? 'array' + v.length : 'object' + Object.keys(v).length;
+        out.push(k + ':' + t);
+      }
+    } catch (e) {}
+    return out.join(',').slice(0, 600);
   }
 
   function decode(s) {
@@ -74,7 +100,10 @@
       if (items.length) {
         last = { items: items, at: Date.now(), sig: sig };
         var films = items.filter(function (it) { return !hasSE(it); }).length;
-        note('знайдено ' + items.length + ' (фільм: ' + films + ', серії: ' + (items.length - films) + ')');
+        note('знайдено ' + items.length + ' (фільм: ' + films + ', серії: ' + (items.length - films) + ')', {
+          methods: items.map(function (it) { return it.method + (it.quality ? '/q' + Object.keys(it.quality).length : '') + (it.stream ? '/s' : '') + (it.url ? '/u' : ''); }).join(' '),
+          item0: shape(items[0]),
+        });
       }
     } catch (e) {}
   }
@@ -180,15 +209,16 @@
         else if (!last) why = 'список студій не перехоплено';
         else if (Date.now() - last.at >= MAX_AGE) why = 'список студій застарів';
         else if (last.items.filter(function (it) { return !hasSE(it); }).length < 2) why = 'у списку менше 2 студій';
-        if (why) note('не змінено: ' + why + ' [плеєр: ' + player + ']');
+        var ex = { element: shape(element), quality: element && element.quality ? Object.keys(element.quality).length : -1 };
+        if (why) note('не змінено: ' + why + ' [плеєр: ' + player + ']', ex);
         else {
           var q = buildQuality(element, last);
           if (q) {
             element.quality = q;
             var cnt = 0;
             for (var k in q) if (Object.prototype.hasOwnProperty.call(q, k)) cnt++;
-            note('передано студій: ' + cnt + ' [плеєр: ' + player + ']');
-          } else note('не змінено: немає придатних адрес');
+            note('передано студій: ' + cnt + ' [плеєр: ' + player + ']', ex);
+          } else note('не змінено: немає придатних адрес', ex);
         }
       } catch (e) { note('помилка: ' + (e && e.message ? String(e.message).slice(0, 60) : '?')); }
       return orig.apply(this, arguments);

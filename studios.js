@@ -13,6 +13,13 @@
   var last = null;
   var MAX_AGE = 10 * 60 * 1000;
   var MAX_ENTRIES = 40;
+  // Тимчасово: показувати на екрані, що бачить плагін (перевірка в Lumio). Без адрес.
+  var DEBUG = true;
+
+  function note(text) {
+    if (!DEBUG) return;
+    try { if (window.Lampa && Lampa.Noty && Lampa.Noty.show) Lampa.Noty.show('Voice Studios: ' + text); } catch (e) {}
+  }
 
   function decode(s) {
     return String(s)
@@ -64,7 +71,11 @@
       var sig = text.length + ':' + text.substring(0, 200);
       if (last && last.sig === sig) { last.at = Date.now(); return; }
       var items = parseItems(text);
-      if (items.length) last = { items: items, at: Date.now(), sig: sig };
+      if (items.length) {
+        last = { items: items, at: Date.now(), sig: sig };
+        var films = items.filter(function (it) { return !hasSE(it); }).length;
+        note('знайдено ' + items.length + ' (фільм: ' + films + ', серії: ' + (items.length - films) + ')');
+      }
     } catch (e) {}
   }
 
@@ -161,21 +172,25 @@
     var orig = Player.play;
     var wrapped = function (element) {
       try {
-        if (element && typeof element === 'object' && last &&
-            Lampa.Storage && Lampa.Storage.field('player') !== 'inner' &&
-            !element.season && !element.episode &&
-            !(element.playlist && element.playlist.length > 1) &&
-            Date.now() - last.at < MAX_AGE &&
-            last.items.filter(function (it) { return !hasSE(it); }).length >= 2) {
+        var why = '';
+        var player = Lampa.Storage ? Lampa.Storage.field('player') : '?';
+        if (!element || typeof element !== 'object') why = 'немає елемента';
+        else if (player === 'inner') why = 'вбудований плеєр Lumio (потрібен зовнішній)';
+        else if (element.season || element.episode || (element.playlist && element.playlist.length > 1)) why = 'серіал — не змінюю';
+        else if (!last) why = 'список студій не перехоплено';
+        else if (Date.now() - last.at >= MAX_AGE) why = 'список студій застарів';
+        else if (last.items.filter(function (it) { return !hasSE(it); }).length < 2) why = 'у списку менше 2 студій';
+        if (why) note('не змінено: ' + why + ' [плеєр: ' + player + ']');
+        else {
           var q = buildQuality(element, last);
           if (q) {
             element.quality = q;
             var cnt = 0;
             for (var k in q) if (Object.prototype.hasOwnProperty.call(q, k)) cnt++;
-            console.log('[voice-studios] ' + cnt + ' studios');
-          }
+            note('передано студій: ' + cnt + ' [плеєр: ' + player + ']');
+          } else note('не змінено: немає придатних адрес');
         }
-      } catch (e) {}
+      } catch (e) { note('помилка: ' + (e && e.message ? String(e.message).slice(0, 60) : '?')); }
       return orig.apply(this, arguments);
     };
     wrapped.__voiceStudios = true;
@@ -234,9 +249,11 @@
 
   function install() {
     var L = window.Lampa;
-    try { wrapDecode(L); } catch (e) {}
-    try { wrapRequest(L); } catch (e) {}
-    try { wrapPlay(L); } catch (e) {}
+    var ok = [];
+    try { wrapDecode(L); if (L.Arrays.decodeJson.__voiceStudios) ok.push('json'); } catch (e) {}
+    try { wrapRequest(L); if (L.Reguest.__voiceStudios) ok.push('net'); } catch (e) {}
+    try { wrapPlay(L); if (L.Player.play.__voiceStudios) ok.push('play'); } catch (e) {}
+    note('увімкнено (' + ok.join(', ') + ')');
   }
 
   window.voice_studios = { tap: tap, buildQuality: function (element, list) { return buildQuality(element, list || last); }, parseItems: parseItems };

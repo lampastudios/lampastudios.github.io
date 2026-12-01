@@ -105,9 +105,48 @@
     return out;
   }
 
-  function tap(text) {
+  // ---- SISI (каталоги 18+): відповіді {"list":[{name,video,picture,json,qualitys?}],...} ----
+  var sisiLists = [];
+  var MAX_SISI = 6;
+  var MAX_AGE_SISI = 60 * 60 * 1000;
+  var MAX_QUALITY_ENTRIES = 60;
+
+  function sisiItems(obj) {
+    var out = [];
     try {
-      if (typeof text !== 'string' || text.indexOf('videos__item') < 0) return;
+      if (!obj || typeof obj !== 'object' || !Array.isArray(obj.list)) return out;
+      for (var i = 0; i < obj.list.length; i++) {
+        var it = obj.list[i];
+        if (it && typeof it === 'object' && typeof it.name === 'string' && it.name && typeof it.video === 'string' && it.video) out.push(it);
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function tapSisi(resp, url) {
+    try {
+      var obj = resp, sig = null;
+      if (typeof resp === 'string') {
+        if (resp.indexOf('"list"') < 0 || !/^\s*\{/.test(resp)) return;
+        sig = resp.length + ':' + resp.substring(0, 200);
+        for (var si = 0; si < sisiLists.length; si++) if (sisiLists[si].sig === sig) { sisiLists[si].at = Date.now(); return; }
+        try { obj = JSON.parse(resp); } catch (e) { return; }
+      }
+      if (!obj || typeof obj !== 'object' || !Array.isArray(obj.list)) return;
+      for (var li = 0; li < sisiLists.length; li++) if (sisiLists[li].ref === obj.list) { sisiLists[li].at = Date.now(); if (url && !sisiLists[li].url) sisiLists[li].url = url; return; }
+      var items = sisiItems(obj);
+      if (!items.length) return;
+      // The Lampac page address lets Voice load the next pages and the categories of this resource itself.
+      var pages = typeof obj.total_pages === 'number' ? obj.total_pages : 0;
+      sisiLists.push({ items: items, at: Date.now(), sig: sig, ref: obj.list, url: isHttp(url) ? String(url) : '', pages: pages });
+      if (sisiLists.length > MAX_SISI) sisiLists.shift();
+      note('sisi: знайдено ' + items.length + ' (списків: ' + sisiLists.length + ')');
+    } catch (e) {}
+  }
+
+  function tap(text, url) {
+    try {
+      if (typeof text !== 'string' || text.indexOf('videos__item') < 0) { tapSisi(text, url); return; }
       var sig = text.length + ':' + text.substring(0, 200);
       for (var li = 0; li < lists.length; li++) if (lists[li].sig === sig) { lists[li].at = Date.now(); last = lists[li]; return; }
       var items = parseItems(text);
@@ -211,6 +250,121 @@
     return count ? result : null;
   }
 
+  function uniqueKey(result, key) {
+    var base = key, d = 2;
+    while (Object.prototype.hasOwnProperty.call(result, key)) {
+      key = base + ' (' + d + ')';
+      d++;
+    }
+    return key;
+  }
+
+  function countKeys(o) {
+    var c = 0;
+    for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) c++;
+    return c;
+  }
+
+  // Серіал: element.playlist -> "§ назва": адреса (лінкові клітинки без http-адреси пропускаємо).
+  function buildSeries(element) {
+    var pl = element && element.playlist;
+    if (!pl || !pl.length || pl.length < 2 || !isHttp(element.url)) return null;
+    var cells = [], curAt = -1, i;
+    for (i = 0; i < pl.length; i++) {
+      var c = pl[i];
+      if (!c || typeof c !== 'object') continue;
+      var isCur = curAt < 0 && (c === element || c.url === element.url ||
+        (c.season && c.episode && c.season == element.season && c.episode == element.episode));
+      if (!isCur && !isHttp(c.url)) continue;
+      if (isCur) curAt = cells.length;
+      var label = c.title ? String(c.title).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '') : '';
+      if (!label) label = 'S' + (c.season || '?') + 'E' + (c.episode || '?');
+      cells.push({ label: label, value: isCur ? element.url : c.url });
+    }
+    if (curAt < 0) {
+      cells.unshift({ label: String(element.title || 'Поточна'), value: element.url });
+      curAt = 0;
+    }
+    var start = 0;
+    if (cells.length > MAX_QUALITY_ENTRIES) start = Math.max(0, Math.min(curAt, cells.length - MAX_QUALITY_ENTRIES));
+    var result = {};
+    for (i = start; i < cells.length && i < start + MAX_QUALITY_ENTRIES; i++) {
+      result[uniqueKey(result, '§ ' + cells[i].label)] = cells[i].value;
+    }
+    return countKeys(result) >= 2 ? result : null;
+  }
+
+  // Найкраща якість не вище 1080p (якщо всі вищі, то найнижча).
+  function bestUnder1080(qualitys) {
+    var best = null, bestN = -1, low = null, lowN = 1e9;
+    for (var k in qualitys) {
+      if (!Object.prototype.hasOwnProperty.call(qualitys, k)) continue;
+      var u = firstUrl(qualitys[k]);
+      if (!isHttp(u)) continue;
+      var m = /(\d+)/.exec(k);
+      var n = m ? parseInt(m[1], 10) : 0;
+      if (n <= 1080 && n > bestN) { bestN = n; best = u; }
+      if (n < lowN) { lowN = n; low = u; }
+    }
+    return best || low;
+  }
+
+  function sisiMatchIndex(list, element) {
+    var items = list.items, i, k;
+    var urls = [];
+    if (isHttp(element.url)) urls.push(element.url);
+    if (element.quality && typeof element.quality === 'object') {
+      for (k in element.quality) if (Object.prototype.hasOwnProperty.call(element.quality, k) && typeof element.quality[k] === 'string') urls.push(firstUrl(element.quality[k]));
+    }
+    if (urls.length) {
+      for (i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (urls.indexOf(it.video) >= 0) return i;
+        if (it.qualitys && typeof it.qualitys === 'object') {
+          for (k in it.qualitys) if (Object.prototype.hasOwnProperty.call(it.qualitys, k) && urls.indexOf(firstUrl(it.qualitys[k])) >= 0) return i;
+        }
+      }
+    }
+    if (element.title) {
+      for (i = 0; i < items.length; i++) if (items[i].name === element.title) return i;
+    }
+    return -1;
+  }
+
+  function findSisi(element) {
+    var now = Date.now();
+    for (var i = sisiLists.length - 1; i >= 0; i--) {
+      if (now - sisiLists[i].at >= MAX_AGE_SISI) continue;
+      var at = sisiMatchIndex(sisiLists[i], element);
+      if (at >= 0) return { list: sisiLists[i], at: at };
+    }
+    return null;
+  }
+
+  function buildSisi(element, found) {
+    if (!found || !isHttp(element.url)) return null;
+    var items = found.list.items, n = items.length;
+    var result = {}, count = 0;
+    for (var j = 0; j < n && count < MAX_QUALITY_ENTRIES; j++) {
+      var idx = (found.at + j) % n;
+      var it = items[idx];
+      // «§x» = adult video with a direct address, «§r» = adult video whose address Voice asks Lampac for.
+      if (j === 0) { result[uniqueKey(result, '§x ' + it.name)] = element.url; count++; continue; }
+      var key, value;
+      var q = it.qualitys && typeof it.qualitys === 'object' ? bestUnder1080(it.qualitys) : null;
+      if (q) { key = '§x '; value = q; }
+      else if (it.json === true && isHttp(it.video)) { key = '§r '; value = it.video; }
+      else if (isHttp(it.video)) { key = '§x '; value = it.video; }
+      else continue;
+      result[uniqueKey(result, key + it.name)] = value;
+      count++;
+    }
+    if (count < 2) return null;
+    // «§p» = the Lampac page this list came from (not a video): Voice loads further pages and the resource's categories.
+    if (found.list.url) result[uniqueKey(result, '§p ' + (found.list.pages || 0))] = found.list.url;
+    return result;
+  }
+
   function wrapPlay(Lampa) {
     var Player = Lampa.Player;
     if (!Player || typeof Player.play !== 'function' || Player.play.__voiceStudios) return;
@@ -221,9 +375,19 @@
         var player = Lampa.Storage ? Lampa.Storage.field('player') : '?';
         if (!element || typeof element !== 'object') why = 'немає елемента';
         else if (player === 'inner') why = 'вбудований плеєр Lumio (потрібен зовнішній)';
-        else if (element.season || element.episode || (element.playlist && element.playlist.length > 1)) why = 'серіал — не змінюю';
-        var chosen = null, how = '';
-        if (!why) {
+        var chosen = null, how = '', done = false;
+        var isSeriesList = !why && element.playlist && element.playlist.length > 1;
+        if (isSeriesList) {
+          done = true;
+          var sq = buildSeries(element);
+          var sx = { element: shape(element) };
+          if (sq) {
+            element.quality = sq;
+            note('серіал: ' + countKeys(sq) + ' [плеєр: ' + player + ']', sx);
+          } else note('не змінено: серіал без придатних адрес', sx);
+        } else if (!why && (element.season || element.episode)) why = 'серіал — не змінюю';
+        var sisiFound = null;
+        if (!why && !done) {
           var now = Date.now(), card = activeCard(), fresh = [];
           for (var ci = lists.length - 1; ci >= 0; ci--) {
             var L = lists[ci];
@@ -236,12 +400,26 @@
               if (!hasSE(its[ii]) && matches(its[ii], element.url, element.title, element.voice_name)) { chosen = fresh[fi]; how = 'збіг'; break; }
             }
           }
-          if (!chosen && fresh.length) { chosen = fresh[0]; how = 'останній'; }
-          if (!lists.length) why = 'список студій не перехоплено';
-          else if (!chosen) why = 'немає свіжого списку з 2+ студіями (списків: ' + lists.length + ')';
+          if (!chosen) {
+            // Елемент зі SISI не повинен отримати студії «останнього» списку.
+            sisiFound = findSisi(element);
+            if (sisiFound) how = 'sisi';
+          }
+          if (!chosen && !sisiFound && fresh.length) { chosen = fresh[0]; how = 'останній'; }
+          if (!chosen && !sisiFound) {
+            if (!lists.length) why = 'список студій не перехоплено';
+            else why = 'немає свіжого списку з 2+ студіями (списків: ' + lists.length + ')';
+          }
         }
         var ex = { element: shape(element), quality: element && element.quality ? Object.keys(element.quality).length : -1 };
-        if (why) note('не змінено: ' + why + ' [плеєр: ' + player + ']', ex);
+        if (done) { /* серіал оброблено */ }
+        else if (sisiFound) {
+          var iq = buildSisi(element, sisiFound);
+          if (iq) {
+            element.quality = iq;
+            note('sisi: ' + countKeys(iq) + ' [плеєр: ' + player + ']', ex);
+          } else note('не змінено: sisi без придатних адрес', ex);
+        } else if (why) note('не змінено: ' + why + ' [плеєр: ' + player + ']', ex);
         else {
           var q = buildQuality(element, chosen);
           if (q) {
@@ -270,7 +448,7 @@
           var cb = args[1];
           if (typeof cb === 'function') {
             args[1] = function (resp) {
-              try { tap(resp); } catch (e) {}
+              try { tap(resp, args[0]); } catch (e) {}
               return cb.apply(this, arguments);
             };
           }
@@ -301,7 +479,7 @@
     if (!A || typeof A.decodeJson !== 'function' || A.decodeJson.__voiceStudios) return;
     var orig = A.decodeJson;
     var w = function (str) {
-      try { if (typeof str === 'string' && str.indexOf('videos__item') >= 0) tap(str); } catch (e) {}
+      try { if (typeof str === 'string' && (str.indexOf('videos__item') >= 0 || str.indexOf('"list"') >= 0)) tap(str); } catch (e) {}
       return orig.apply(this, arguments);
     };
     w.__voiceStudios = true;
@@ -317,7 +495,7 @@
     note('увімкнено (' + ok.join(', ') + ')');
   }
 
-  window.voice_studios = { tap: tap, buildQuality: function (element, list) { return buildQuality(element, list || last); }, parseItems: parseItems };
+  window.voice_studios = { tap: tap, buildQuality: function (element, list) { return buildQuality(element, list || last); }, parseItems: parseItems, buildSeries: buildSeries };
 
   try {
     if (window.Lampa && window.Lampa.Reguest && window.Lampa.Player && window.Lampa.Arrays) install();

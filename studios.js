@@ -1,0 +1,259 @@
+/*
+ * Voice Studios: невеликий плагін для Lampa/Lumio.
+ * Підслуховує відповіді балансерів (сторінки зі списком озвучень) і запам'ятовує всі студії фільму.
+ * Коли глядач вмикає фільм у зовнішньому плеєрі Voice, передає всі студії як список якостей.
+ * Voice показує цей список і зберігає позицію при перемиканні студії.
+ * Файл online.js не змінюється; порядок завантаження плагінів не важливий.
+ */
+(function () {
+  'use strict';
+  if (window.voice_studios_ready) return;
+  window.voice_studios_ready = true;
+
+  var last = null;
+  var MAX_AGE = 10 * 60 * 1000;
+  var MAX_ENTRIES = 40;
+
+  function decode(s) {
+    return String(s)
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&#x27;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  }
+
+  function attr(tag, name) {
+    var re = new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')', 'i');
+    var m = re.exec(tag);
+    if (!m) return null;
+    return decode(m[1] !== undefined ? m[1] : m[2]);
+  }
+
+  function parseItems(text) {
+    var out = [];
+    try {
+      if (typeof text !== 'string') return out;
+      var re = /<div\b([^>]*class\s*=\s*["'](?:[^"']*\s)?videos__item(?:\s[^"']*)?["'][^>]*)>/gi;
+      var m, heads = [];
+      while ((m = re.exec(text))) heads.push({ tag: m[1], start: re.lastIndex, at: m.index });
+      for (var h = 0; h < heads.length; h++) {
+        var tag = heads[h].tag;
+        var chunk = text.substring(heads[h].start, h + 1 < heads.length ? heads[h + 1].at : text.length);
+        var raw = attr(tag, 'data-json');
+        if (!raw) continue;
+        var data;
+        try { data = JSON.parse(raw); } catch (e) { continue; }
+        if (!data || (data.method !== 'play' && data.method !== 'call')) continue;
+        var s = attr(tag, 's');
+        var e2 = attr(tag, 'e');
+        if (s) data.season = parseInt(s, 10);
+        if (e2) data.episode = parseInt(e2, 10);
+        var t = decode(chunk.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+        data.text = t;
+        out.push(data);
+      }
+    } catch (err) {}
+    return out;
+  }
+
+  function tap(text) {
+    try {
+      if (typeof text !== 'string' || text.indexOf('videos__item') < 0) return;
+      var sig = text.length + ':' + text.substring(0, 200);
+      if (last && last.sig === sig) { last.at = Date.now(); return; }
+      var items = parseItems(text);
+      if (items.length) last = { items: items, at: Date.now(), sig: sig };
+    } catch (e) {}
+  }
+
+  function isHttp(u) {
+    return typeof u === 'string' && /^https?:\/\//i.test(u);
+  }
+
+  function firstUrl(v) {
+    if (typeof v !== 'string') return '';
+    return v.split(' or ')[0];
+  }
+
+  function qualityEntries(item) {
+    var res = [];
+    var q = item.quality;
+    if (q && typeof q === 'object') {
+      for (var k in q) {
+        if (Object.prototype.hasOwnProperty.call(q, k)) res.push({ label: k, url: firstUrl(q[k]) });
+      }
+    }
+    return res;
+  }
+
+  function bestOf(item) {
+    var best = null, bestNum = -1;
+    var list = qualityEntries(item);
+    for (var i = 0; i < list.length; i++) {
+      var m = /(\d+)/.exec(list[i].label);
+      var n = m ? parseInt(m[1], 10) : 0;
+      if (n > bestNum) { bestNum = n; best = list[i]; }
+    }
+    return best;
+  }
+
+  function matches(item, url, title, vname) {
+    if (vname && ((item.voice_name && item.voice_name === vname) || (item.translate && item.translate === vname))) return true;
+    if (url) {
+      if (item.url === url || item.stream === url) return true;
+      var list = qualityEntries(item);
+      for (var i = 0; i < list.length; i++) if (list[i].url === url) return true;
+    }
+    return !!(title && item.text && item.text === title);
+  }
+
+  function hasSE(it) {
+    return !!(it.season || it.episode);
+  }
+
+  // Повертає упорядкований об'єкт якостей або null.
+  function buildQuality(element, list) {
+    var items = list.items.filter(function (it) { return !hasSE(it); });
+    var url = element.url;
+    var cur = -1, i;
+    for (i = 0; i < items.length; i++) {
+      if (matches(items[i], url, element.title, element.voice_name)) { cur = i; break; }
+    }
+    if (cur < 0 && !isHttp(url)) return null;
+    var order = [];
+    if (cur >= 0) order.push(cur);
+    for (i = 0; i < items.length; i++) if (i !== cur) order.push(i);
+    var result = {};
+    var count = 0;
+    if (cur < 0) {
+      var eb = bestOf({ quality: element.quality });
+      var en = element.voice_name || element.title || 'Поточна';
+      result[eb ? en + ' · ' + eb.label : en] = url;
+      count = 1;
+    }
+    for (var n = 0; n < order.length && count < MAX_ENTRIES; n++) {
+      var item = items[order[n]];
+      var best = bestOf(item);
+      var value;
+      if (order[n] === cur) value = url;
+      else if (best && isHttp(best.url)) value = best.url;
+      else if (item.method === 'play' && isHttp(item.url)) value = item.url;
+      else value = item.stream;
+      if (!isHttp(value)) continue;
+      var name = item.text || 'Voice';
+      var key = best ? name + ' \u00b7 ' + best.label : name;
+      var base = key, d = 2;
+      while (Object.prototype.hasOwnProperty.call(result, key)) {
+        key = base + ' (' + d + ')';
+        d++;
+      }
+      result[key] = value;
+      count++;
+    }
+    return count ? result : null;
+  }
+
+  function wrapPlay(Lampa) {
+    var Player = Lampa.Player;
+    if (!Player || typeof Player.play !== 'function' || Player.play.__voiceStudios) return;
+    var orig = Player.play;
+    var wrapped = function (element) {
+      try {
+        if (element && typeof element === 'object' && last &&
+            Lampa.Storage && Lampa.Storage.field('player') !== 'inner' &&
+            !element.season && !element.episode &&
+            !(element.playlist && element.playlist.length > 1) &&
+            Date.now() - last.at < MAX_AGE &&
+            last.items.filter(function (it) { return !hasSE(it); }).length >= 2) {
+          var q = buildQuality(element, last);
+          if (q) {
+            element.quality = q;
+            var cnt = 0;
+            for (var k in q) if (Object.prototype.hasOwnProperty.call(q, k)) cnt++;
+            console.log('[voice-studios] ' + cnt + ' studios');
+          }
+        }
+      } catch (e) {}
+      return orig.apply(this, arguments);
+    };
+    wrapped.__voiceStudios = true;
+    Player.play = wrapped;
+  }
+
+  function wrapRequest(Lampa) {
+    var Orig = Lampa.Reguest;
+    if (typeof Orig !== 'function' || Orig.__voiceStudios) return;
+    function hook(inst, name) {
+      var fn = inst[name];
+      if (typeof fn !== 'function') return;
+      inst[name] = function () {
+        var args = Array.prototype.slice.call(arguments);
+        try {
+          var cb = args[1];
+          if (typeof cb === 'function') {
+            args[1] = function (resp) {
+              try { tap(resp); } catch (e) {}
+              return cb.apply(this, arguments);
+            };
+          }
+        } catch (e) {}
+        return fn.apply(this, args);
+      };
+    }
+    var Wrapped = function () {
+      var inst = new Orig();
+      try {
+        hook(inst, 'native');
+        hook(inst, 'silent');
+      } catch (e) {}
+      return inst;
+    };
+    try {
+      Wrapped.prototype = Orig.prototype;
+      for (var k in Orig) {
+        if (Object.prototype.hasOwnProperty.call(Orig, k)) Wrapped[k] = Orig[k];
+      }
+      Wrapped.__voiceStudios = true;
+      Lampa.Reguest = Wrapped;
+    } catch (e) {}
+  }
+
+  function wrapDecode(Lampa) {
+    var A = Lampa.Arrays;
+    if (!A || typeof A.decodeJson !== 'function' || A.decodeJson.__voiceStudios) return;
+    var orig = A.decodeJson;
+    var w = function (str) {
+      try { if (typeof str === 'string' && str.indexOf('videos__item') >= 0) tap(str); } catch (e) {}
+      return orig.apply(this, arguments);
+    };
+    w.__voiceStudios = true;
+    A.decodeJson = w;
+  }
+
+  function install() {
+    var L = window.Lampa;
+    try { wrapDecode(L); } catch (e) {}
+    try { wrapRequest(L); } catch (e) {}
+    try { wrapPlay(L); } catch (e) {}
+  }
+
+  window.voice_studios = { tap: tap, buildQuality: function (element, list) { return buildQuality(element, list || last); }, parseItems: parseItems };
+
+  try {
+    if (window.Lampa && window.Lampa.Reguest && window.Lampa.Player && window.Lampa.Arrays) install();
+    else {
+      var waited = 0;
+      var timer = setInterval(function () {
+        waited += 200;
+        try {
+          if (window.Lampa && window.Lampa.Reguest && window.Lampa.Player && window.Lampa.Arrays) {
+            clearInterval(timer);
+            install();
+          } else if (waited >= 20000) clearInterval(timer);
+        } catch (e) { clearInterval(timer); }
+      }, 200);
+    }
+  } catch (e) {}
+})();

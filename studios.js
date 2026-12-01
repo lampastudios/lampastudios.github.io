@@ -12,6 +12,17 @@
 
   var last = null;
   var MAX_AGE = 10 * 60 * 1000;
+  // The same film page (Lumio keeps the studio list without asking the server again): the list stays valid longer.
+  var MAX_AGE_SAME_CARD = 6 * 60 * 60 * 1000;
+
+  function activeCard() {
+    try {
+      var a = window.Lampa && Lampa.Activity && Lampa.Activity.active ? Lampa.Activity.active() : null;
+      var c = a && (a.card || a.movie || (a.object && (a.object.card || a.object.movie)));
+      return c ? String(c.id || c.imdb_id || c.title || c.name || '') : '';
+    } catch (e) { return ''; }
+  }
+
   var MAX_ENTRIES = 40;
   // Тимчасово: показувати на екрані, що бачить плагін (перевірка в Lumio). Без адрес.
   var DEBUG = true;
@@ -98,7 +109,7 @@
       if (last && last.sig === sig) { last.at = Date.now(); return; }
       var items = parseItems(text);
       if (items.length) {
-        last = { items: items, at: Date.now(), sig: sig };
+        last = { items: items, at: Date.now(), sig: sig, card: activeCard() };
         var films = items.filter(function (it) { return !hasSE(it); }).length;
         note('знайдено ' + items.length + ' (фільм: ' + films + ', серії: ' + (items.length - films) + ')', {
           methods: items.map(function (it) { return it.method + (it.quality ? '/q' + Object.keys(it.quality).length : '') + (it.stream ? '/s' : '') + (it.url ? '/u' : ''); }).join(' '),
@@ -207,7 +218,7 @@
         else if (player === 'inner') why = 'вбудований плеєр Lumio (потрібен зовнішній)';
         else if (element.season || element.episode || (element.playlist && element.playlist.length > 1)) why = 'серіал — не змінюю';
         else if (!last) why = 'список студій не перехоплено';
-        else if (Date.now() - last.at >= MAX_AGE) why = 'список студій застарів';
+        else if (Date.now() - last.at >= (last.card && last.card === activeCard() ? MAX_AGE_SAME_CARD : MAX_AGE)) why = 'список студій застарів' + (last.card ? ' (інший фільм)' : ' (фільм невідомий)');
         else if (last.items.filter(function (it) { return !hasSE(it); }).length < 2) why = 'у списку менше 2 студій';
         var ex = { element: shape(element), quality: element && element.quality ? Object.keys(element.quality).length : -1 };
         if (why) note('не змінено: ' + why + ' [плеєр: ' + player + ']', ex);

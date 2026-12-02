@@ -429,7 +429,7 @@
         var player = Lampa.Storage ? Lampa.Storage.field('player') : '?';
         if (!element || typeof element !== 'object') why = 'немає елемента';
         else if (player === 'inner') why = 'вбудований плеєр Lumio (потрібен зовнішній)';
-        var chosen = null, how = '', done = false;
+        var chosen = null, how = '', done = false, seriesCopy = null;
         var isSeriesList = !why && element.playlist && element.playlist.length > 1;
         if (isSeriesList) {
           done = true;
@@ -442,6 +442,16 @@
             sx.picture = !!spic;
             pinQuality.overwrites = 0;
             var pinned = pinQuality(element, sq);
+            // Lumio hands a SERIES (season/episode/playlist) to an outside player with only the episode's own quality:
+            // our list never arrives (seen in Voice's log). A single video keeps «quality» (sisi lists arrive), so the
+            // outside player gets this episode as a single video that carries the list.
+            seriesCopy = {};
+            for (var ck in element) {
+              if (!Object.prototype.hasOwnProperty.call(element, ck)) continue;
+              if (ck === 'playlist' || ck === 'season' || ck === 'episode' || ck === 'quality' || ck.indexOf('lumio') === 0) continue;
+              seriesCopy[ck] = element[ck];
+            }
+            seriesCopy.quality = sq;
             // Lumio's own series hand-off to an outside player drops «quality»: Voice gets one episode. Our list instead.
             var hadOwn = element.lumioExternalPlaylist;
             try { element.lumioExternalPlaylist = false; } catch (e) {}
@@ -499,6 +509,9 @@
           } else note('не змінено: немає придатних адрес', ex);
         }
       } catch (e) { note('помилка: ' + (e && e.message ? String(e.message).slice(0, 60) : '?')); }
+      if (seriesCopy) {
+        try { return orig.call(this, seriesCopy); } catch (e2) { note('серіал як одне відео: помилка ' + String(e2 && e2.message || '?').slice(0, 60)); }
+      }
       return orig.apply(this, arguments);
     };
     wrapped.__voiceStudios = true;

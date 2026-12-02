@@ -424,6 +424,14 @@
             var hadOwn = element.lumioExternalPlaylist;
             try { element.lumioExternalPlaylist = false; } catch (e) {}
             sx.lumioList = String(hadOwn) + '->' + String(element.lumioExternalPlaylist);
+            // With «playlist» present Lumio hands a series to the outside player its own way and drops «quality»;
+            // a sisi video (no playlist) carries our list fine. Voice gets the episodes from our list instead.
+            try {
+              element.__voicePlaylist = element.playlist;
+              delete element.playlist;
+              if (element.playlist) element.playlist = undefined;
+              sx.playlistHidden = !element.playlist;
+            } catch (e) { sx.playlistHidden = 'err'; }
             note('серіал: ' + countKeys(sq) + ' (call: ' + seriesCalls + ', пропущено: ' + seriesSkipped + ', закріплено: ' + pinned + ') [плеєр: ' + player + ']', sx);
             setTimeout(function () {
               note('серіал через 3 с: позначених ' + marked(element.quality) + ' з ' + countKeys(element.quality || {}) + ', спроб перезапису: ' + pinQuality.overwrites);

@@ -268,6 +268,25 @@
   // Серіал: element.playlist -> "§ назва": адреса (лінкові клітинки без http-адреси пропускаємо).
   var seriesSkipped = 0, seriesCalls = 0;
 
+  // The card's picture for Voice's list («§i»): a wide backdrop first (Voice's tiles are 16:9), else the poster.
+  function cardPicture(element) {
+    try {
+      var c = element && element.card;
+      if (!c || typeof c !== 'object') return null;
+      var path = c.backdrop_path || c.poster_path;
+      if (path && typeof path === 'string' && path.charAt(0) === '/') {
+        var tmdb = 't/p/w500' + path;
+        if (window.Lampa && Lampa.TMDB && typeof Lampa.TMDB.image === 'function') {
+          var u = Lampa.TMDB.image(tmdb);
+          if (isHttp(u)) return u;
+        }
+        return 'https://image.tmdb.org/' + tmdb;
+      }
+      var img = c.background_image || c.img || c.poster;
+      return isHttp(img) ? img : null;
+    } catch (e) { return null; }
+  }
+
   // Lumio prepares a series for an outside player after us and puts the episode's qualities back into «quality»:
   // the list we built is kept (a later assignment is ignored, a copy of the element reads our list).
   function pinQuality(element, q) {
@@ -418,6 +437,9 @@
           var sx = { element: shape(element) };
           sx.cells = pl_methods(element.playlist);
           if (sq) {
+            var spic = cardPicture(element);
+            if (spic) sq['§i'] = spic;
+            sx.picture = !!spic;
             pinQuality.overwrites = 0;
             var pinned = pinQuality(element, sq);
             // Lumio's own series hand-off to an outside player drops «quality»: Voice gets one episode. Our list instead.
@@ -475,6 +497,9 @@
         else {
           var q = buildQuality(element, chosen);
           if (q) {
+            var fpic = cardPicture(element);
+            if (fpic) q['§i'] = fpic;
+            ex.picture = !!fpic;
             element.quality = q;
             var cnt = 0;
             for (var k in q) if (Object.prototype.hasOwnProperty.call(q, k)) cnt++;

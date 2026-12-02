@@ -420,6 +420,10 @@
           if (sq) {
             pinQuality.overwrites = 0;
             var pinned = pinQuality(element, sq);
+            // Lumio's own series hand-off to an outside player drops «quality»: Voice gets one episode. Our list instead.
+            var hadOwn = element.lumioExternalPlaylist;
+            try { element.lumioExternalPlaylist = false; } catch (e) {}
+            sx.lumioList = String(hadOwn) + '->' + String(element.lumioExternalPlaylist);
             note('серіал: ' + countKeys(sq) + ' (call: ' + seriesCalls + ', пропущено: ' + seriesSkipped + ', закріплено: ' + pinned + ') [плеєр: ' + player + ']', sx);
             setTimeout(function () {
               note('серіал через 3 с: позначених ' + marked(element.quality) + ' з ' + countKeys(element.quality || {}) + ', спроб перезапису: ' + pinQuality.overwrites);
